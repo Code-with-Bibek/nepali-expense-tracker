@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nepali-expense-tracker"
-version = "1.0.0"
+version = "2.0.0"
 description = "A dependency-free CLI expense tracker in NPR, backed by SQLite."
 authors = [{name = "Bibek Lamichhane"}]
 license = {text = "MIT"}
 requires-python = ">=3.10"
 
 [project.scripts]
-expense-tracker = "expense_tracker.cli:main"
+expense-tracker = "expense_tracker.cli:run"
 
 [tool.setuptools.packages.find]
 include = ["expense_tracker*"]
