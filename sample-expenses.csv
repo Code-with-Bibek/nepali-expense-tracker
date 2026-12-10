@@ -1,0 +1,6 @@
+id,date,category,amount_npr,note
+1,2026-12-01,food,350.00,momo lunch in Baneshwor
+2,2026-12-02,transport,50.00,micro bus fare
+3,2026-12-03,study,1200.00,Python book
+4,2026-12-05,food,800.00,weekly groceries
+5,2026-12-08,entertainment,500.00,movie with friends
