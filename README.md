@@ -216,7 +216,8 @@ nepali-expense-tracker/
 │   └── db.py            # SQLite layer: CRUD, summaries, budgets, CSV, backup
 ├── tests/
 │   ├── test_tracker.py  # v1 unit + CLI smoke tests (12 tests)
-│   └── test_v2.py       # v2 regression + feature tests (32 tests)
+│   ├── test_v2.py       # v2 regression + feature tests (32 tests)
+│   └── test_audit.py    # December 2026 deep audit regressions (9 tests)
 ├── sample-expenses.csv  # the demo seed data, for reference
 ├── pyproject.toml       # packaging (no dependencies)
 ├── LICENSE              # MIT
@@ -258,8 +259,8 @@ they also run under pytest if it is installed:
 python3 -m pytest
 ```
 
-Expected result: **44 tests, all passing** (verified on Python 3.12;
-12 original v1 tests plus 32 v2 tests).
+Expected result: **53 tests, all passing** (verified on Python 3.12;
+12 original v1 tests, 32 v2 tests, and 9 deep audit regression tests).
 
 ## What changed in v2.0.0
 
@@ -321,3 +322,21 @@ Next steps (full roadmap in the release notes):
 ## License
 
 MIT, see [LICENSE](LICENSE). Copyright © 2026 Bibek Lamichhane.
+
+## December 2026 deep audit fixes
+
+A line by line audit reproduced and fixed four real bugs, each pinned
+by a regression test in `tests/test_audit.py`:
+
+- Dates like `20261210` or `2026-W50-3` were accepted and stored
+  verbatim, which made the expense invisible to every monthly summary
+  and total. Only strict `YYYY-MM-DD` is accepted now.
+- `validate_amount` crashed with a `TypeError` on string amounts; it
+  now validates the converted paisa value, and CSV import reads amounts
+  as exact decimal text instead of going through `float`.
+- Opening a corrupt or non-SQLite database file dumped a traceback;
+  it now exits with a clean error message.
+- A note starting with `=` could run as a spreadsheet formula when an
+  exported CSV was opened in Excel or Sheets. Exported notes are
+  neutralised, and import restores the original text so files still
+  round trip.

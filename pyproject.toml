@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nepali-expense-tracker"
-version = "2.0.0"
+version = "2.0.1"
 description = "A dependency-free CLI expense tracker in NPR, backed by SQLite."
 authors = [{name = "Bibek Lamichhane"}]
 license = {text = "MIT"}

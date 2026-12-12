@@ -10,6 +10,7 @@ suffer floating-point rounding errors. Conversion from NPR uses
 from __future__ import annotations
 
 import csv
+import re
 import sqlite3
 from dataclasses import dataclass
 from datetime import date
@@ -87,8 +88,12 @@ def npr_to_paisa(amount_npr: float) -> int:
     Uses Decimal on the string form so 19.99 -> 1999 and 10.005 -> 1001.
     Raises ValueError for NaN / infinity / non-numeric input.
     """
+    if isinstance(amount_npr, bool):
+        raise ValueError(f"'{amount_npr}' is not a valid amount.")
+    if isinstance(amount_npr, str) and ("_" in amount_npr or "," in amount_npr):
+        raise ValueError(f"'{amount_npr}' is not a valid amount.")
     try:
-        dec = Decimal(str(amount_npr))
+        dec = Decimal(str(amount_npr).strip())
     except (InvalidOperation, ValueError) as exc:
         raise ValueError(f"'{amount_npr}' is not a valid amount.") from exc
     if not dec.is_finite():
@@ -98,7 +103,9 @@ def npr_to_paisa(amount_npr: float) -> int:
 
 def format_npr(amount_paisa: int) -> str:
     """Format integer paisa as NPR, e.g. 125050 -> 'NPR 1,250.50'."""
-    return f"NPR {amount_paisa / 100:,.2f}"
+    sign = "-" if amount_paisa < 0 else ""
+    rupees, paisa = divmod(abs(int(amount_paisa)), 100)
+    return f"NPR {sign}{rupees:,}.{paisa:02d}"
 
 
 def valid_month(month: str) -> bool:
@@ -121,11 +128,17 @@ def validate_month(month: str) -> str:
 
 def validate_date(spent_on: str) -> str:
     """Return `spent_on` or raise ValueError if not a real YYYY-MM-DD date."""
+    # Strict YYYY-MM-DD only. date.fromisoformat also accepts the basic
+    # form "20261210" and week dates "2026-W50-3"; storing those verbatim
+    # made the expense invisible to every month filter (substr(spent_on,
+    # 1, 7) never equals "2026-12"), so it silently vanished from
+    # summaries and monthly totals while still existing in the database.
+    if not isinstance(spent_on, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", spent_on):
+        raise ValueError(f"Invalid date '{spent_on}': use YYYY-MM-DD.")
     try:
-        date.fromisoformat(spent_on)
-    except (ValueError, TypeError) as exc:
+        return date.fromisoformat(spent_on).isoformat()
+    except ValueError as exc:
         raise ValueError(f"Invalid date '{spent_on}': use YYYY-MM-DD.") from exc
-    return spent_on
 
 
 def validate_category(category: str) -> str:
@@ -161,7 +174,7 @@ def validate_amount(amount_npr: float) -> int:
         raise ValueError(f"'{amount_npr}' is not a valid amount.") from exc
     if amount_paisa <= 0:
         raise ValueError("Amount must be greater than 0.")
-    if amount_npr > MAX_AMOUNT_NPR:
+    if amount_paisa > MAX_AMOUNT_NPR * 100:
         raise ValueError(
             f"Amount is too large (over NPR {MAX_AMOUNT_NPR:,}). "
             "Check for an extra zero."
@@ -180,8 +193,15 @@ def connect(db_path: str | Path) -> sqlite3.Connection:
     except sqlite3.OperationalError as exc:
         raise OSError(f"Cannot open database '{db_path}': {exc}") from exc
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
-    conn.commit()
+    try:
+        conn.executescript(SCHEMA)
+        conn.commit()
+    except sqlite3.Error as exc:
+        conn.close()
+        raise OSError(
+            f"Cannot open database '{db_path}': {exc}. "
+            "The file may be corrupt or not a SQLite database."
+        ) from exc
     return conn
 
 
@@ -193,6 +213,8 @@ def backup(conn: sqlite3.Connection, backup_path: str | Path) -> None:
         raise OSError(f"Cannot write backup '{backup_path}': {exc}") from exc
     try:
         conn.backup(dest)
+    except sqlite3.Error as exc:
+        raise OSError(f"Cannot write backup '{backup_path}': {exc}") from exc
     finally:
         dest.close()
 
@@ -314,6 +336,8 @@ def list_expenses(
         query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY spent_on DESC, id DESC"
     if limit is not None:
+        if isinstance(limit, bool) or not isinstance(limit, int) or limit < 0:
+            raise ValueError("Limit must be a non-negative integer.")
         query += " LIMIT ?"
         params.append(limit)
     rows = conn.execute(query, params).fetchall()
@@ -427,6 +451,25 @@ def budget_status(conn: sqlite3.Connection, month: str) -> dict:
     }
 
 
+_CSV_FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_safe_note(note: str) -> str:
+    """Neutralise spreadsheet formula injection in an exported note.
+
+    A note like "=cmd|..." would run as a formula when the CSV is opened
+    in Excel/Sheets. Prefixing a single quote makes it plain text;
+    import_csv strips that quote back off, so export/import round-trips.
+    """
+    return "'" + note if note.startswith(_CSV_FORMULA_PREFIXES) else note
+
+
+def _csv_unsafe_note(note: str) -> str:
+    if note.startswith("'") and note[1:].startswith(_CSV_FORMULA_PREFIXES):
+        return note[1:]
+    return note
+
+
 def export_csv(conn: sqlite3.Connection, csv_path: str | Path) -> int:
     """Export all expenses to CSV (newest first). Returns rows written."""
     expenses = list_expenses(conn)
@@ -438,7 +481,7 @@ def export_csv(conn: sqlite3.Connection, csv_path: str | Path) -> int:
         writer = csv.writer(f)
         writer.writerow(["id", "date", "category", "amount_npr", "note"])
         for e in expenses:
-            writer.writerow([e.id, e.spent_on, e.category, f"{e.amount_npr:.2f}", e.note])
+            writer.writerow([e.id, e.spent_on, e.category, f"{e.amount_npr:.2f}", _csv_safe_note(e.note)])
     return len(expenses)
 
 
@@ -469,8 +512,10 @@ def import_csv(
             try:
                 spent_on = (row.get("date") or "").strip()
                 category = (row.get("category") or "").strip()
-                amount = float((row.get("amount_npr") or "").strip())
-                note = (row.get("note") or "").strip()
+                # Keep the amount as text so Decimal sees exactly what the
+                # CSV says (float("10.005") style detours can shift paisa).
+                amount = (row.get("amount_npr") or "").strip()
+                note = _csv_unsafe_note((row.get("note") or "").strip())
                 validate_date(spent_on)
                 category = validate_category(category)
                 amount_paisa = validate_amount(amount)
